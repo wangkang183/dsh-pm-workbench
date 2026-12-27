@@ -5,7 +5,7 @@ DSH 右侧栏常驻的一个 tab。v2 把「待办清单」换成了**记事本�
 - 规划与取舍：[docs/PLAN.md](docs/PLAN.md)
 - 视觉：Material Design（紫色主色 + 宿主主题 token），深浅色都跟随宿主（`body[data-ds-dark-theme]`）。
 
-## 五个 tab
+## 六个 tab
 
 | tab | 做什么 |
 |---|---|
@@ -92,6 +92,8 @@ Host 侧：
 - 周报按周一日期缓存在 `reports`，重新生成会覆盖。
 - **HTTP 路由沿用 DSH 自身门禁**：`/pm-workbench/ai`、`/data`、`/inbox` 在入口调用 `connection.requestRejection`，和 DSH API 共用 Host/Origin 与登录检查；未登录或来源不受信任的请求返回 401/403。
 - **升级后请打开一次工作台**：旧 localStorage 数据需要这一下才会迁移到 Host；之后微信/IM 才能读到同一份待办。
+- **并发编辑不再整包覆盖**：浏览器保存改为串行提交；如果 Agent / 微信已先更新 Host、当前提交遇到 `409 conflict`，会用「上次确认的 Host 快照 / 本机最新状态 / Host 最新状态」做字段级三方合并，再自动重试。不同字段、标签、双方新增项和任务拖拽顺序会一起保留；真正的同字段冲突保留本机修改；一边删除、另一边编辑时保留被编辑的版本。
+- **离线修改可恢复**：Host 暂时不可用时，本机修改继续写入 localStorage，并记录待同步状态和共同基线；Host 恢复后自动重试，或在页面重载后继续三方合并，不再用远端快照直接冲掉离线编辑。
 
 ## 对话与微信/IM
 
@@ -178,6 +180,9 @@ plugin_manager { action: "install_bundle", target: "<绝对路径>/pm-workbench"
 - `test/core.mjs`：日期/时间/标签解析、分组、周统计、日历合并、迁移、AI 结果清洗
 - `test/host.mjs`：AI 路由、数据路由、baseRev 冲突
 - `test/tools.mjs`：工具的新增/查询/更新/删除/统计
+- `test/core.mjs` 同步冲突用例：字段级合并、标签并集、双方新增、删除/编辑冲突、任务重排与远端新增、同字段本机优先
+- `test/sync.mjs`：用真实 React hook + 假 Host 复现 409 冲突合并、慢请求期间连续编辑、离线编辑重载合并、仅项目缓存首次上传
+- 本地验证：`npm install` 后运行 `npm test`
 - 300px 单列的组件结构按 CSS 固定；未做真实页面截图验证
 
 未做（需要真实页面/可用模型）：
@@ -191,6 +196,5 @@ plugin_manager { action: "install_bundle", target: "<绝对路径>/pm-workbench"
 ## 已知取舍
 
 - 语言按 `navigator.language` 切换中英文，未接 `ctx.locale`。
-- 数据仍在 localStorage：换取零迁移成本，代价是 agent 读不到。需要时再迁 Host 存储域。
+- 浏览器仍保留 localStorage 缓存；Host 文件才是跨进程共享数据源。同字段并发冲突采用本机优先，而不是弹出手动对比界面。
 - 月视图固定 6 行，窄栏下优先保证日期可点，不做周视图。
-

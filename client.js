@@ -23,6 +23,8 @@ window.__ModuleLoader__.load({
     const STORE_KEY = 'dsh.pm-workbench.v2';
     const LEGACY_KEY = 'dsh.pm-workbench.v1';
     const HOST_SYNC_KEY = 'dsh.pm-workbench.hostsync';
+    const HOST_PENDING_KEY = 'dsh.pm-workbench.hostpending';
+    const HOST_BASE_KEY = 'dsh.pm-workbench.hostbase';
     const DATA_ROUTE = '/pm-workbench/data';
     const DAY = 86400000;
     const BULK_MIN_CHARS = 50;
@@ -372,7 +374,7 @@ window.__ModuleLoader__.load({
       mark_open: '恢复为未完成',
       save_failed: '本地存储写入失败，请从右上角导出备份',
       copy_failed: '复制失败，请手动选择文本',
-      sync_conflict: '工作台数据已在别处更新，已刷新',
+      sync_conflict: '工作台数据已在别处更新，已自动合并',
       sync_offline: '宿主同步不可用，数据仍保存在本地',
       ai_items: '{n} 条',
     };
@@ -718,7 +720,7 @@ window.__ModuleLoader__.load({
       mark_open: 'Mark as open',
       save_failed: 'Could not write local storage — export a backup',
       copy_failed: 'Copy failed — select the text manually',
-      sync_conflict: 'Workbench data changed elsewhere and was refreshed',
+      sync_conflict: 'Workbench data changed elsewhere and was merged',
       sync_offline: 'Host sync unavailable — data is still saved locally',
       ai_items: '{n} items',
     };
@@ -2620,21 +2622,172 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
       };
     }
 
+    function sameValue(left, right) {
+      if (left === right) return true;
+      if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false;
+      if (Array.isArray(left) !== Array.isArray(right)) return false;
+      if (Array.isArray(left)) {
+        return left.length === right.length && left.every((value, index) => sameValue(value, right[index]));
+      }
+      const leftKeys = Object.keys(left);
+      const rightKeys = Object.keys(right);
+      if (leftKeys.length !== rightKeys.length) return false;
+      return leftKeys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && sameValue(left[key], right[key]));
+    }
+
+    function hasOwn(value, key) {
+      return value !== null && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, key);
+    }
+
+    function isRecord(value) {
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function hasRecordIds(list) {
+      return list.every((entry) => isRecord(entry) && typeof entry.id === 'string' && entry.id.length > 0);
+    }
+
+    function orderChanged(baseIds, sideIds) {
+      const baseSet = new Set(baseIds);
+      const sideSet = new Set(sideIds);
+      const before = baseIds.filter((id) => sideSet.has(id));
+      const after = sideIds.filter((id) => baseSet.has(id));
+      return before.length !== after.length || before.some((id, index) => id !== after[index]);
+    }
+
+    function reconcileStringArray(base, local, remote) {
+      const before = Array.isArray(base) ? base : [];
+      const left = Array.isArray(local) ? local : [];
+      const right = Array.isArray(remote) ? remote : [];
+      const leftSet = new Set(left);
+      const rightSet = new Set(right);
+      const removed = new Set(before.filter((entry) => !leftSet.has(entry) || !rightSet.has(entry)));
+      const out = [];
+      const seen = new Set();
+      for (const entry of [...before, ...left, ...right]) {
+        if (removed.has(entry) || seen.has(entry)) continue;
+        seen.add(entry);
+        out.push(entry);
+      }
+      return out;
+    }
+
+    function reconcileRecordLists(base, local, remote) {
+      const before = (Array.isArray(base) ? base : []).filter((entry) => isRecord(entry) && entry.id);
+      const left = (Array.isArray(local) ? local : []).filter((entry) => isRecord(entry) && entry.id);
+      const right = (Array.isArray(remote) ? remote : []).filter((entry) => isRecord(entry) && entry.id);
+      const beforeIds = before.map((entry) => entry.id);
+      const leftIds = left.map((entry) => entry.id);
+      const rightIds = right.map((entry) => entry.id);
+      const beforeById = new Map(before.map((entry) => [entry.id, entry]));
+      const leftById = new Map(left.map((entry) => [entry.id, entry]));
+      const rightById = new Map(right.map((entry) => [entry.id, entry]));
+      const merged = new Map();
+      const ids = new Set([...beforeIds, ...leftIds, ...rightIds]);
+      for (const id of ids) {
+        const value = reconcileValue(beforeById.get(id), leftById.get(id), rightById.get(id));
+        if (value !== undefined) merged.set(id, value);
+      }
+      if (!merged.size) return [];
+      const beforeSet = new Set(beforeIds);
+      const leftAdded = leftIds.some((id) => !beforeSet.has(id));
+      // A local reorder or addition is the user's latest intent. Otherwise keep
+      // the remote ordering, which may include items inserted by an agent.
+      const preferRemoteOrder = !leftAdded && !orderChanged(beforeIds, leftIds);
+      const primary = preferRemoteOrder ? rightIds : leftIds;
+      const secondary = preferRemoteOrder ? leftIds : rightIds;
+      const out = [];
+      const seen = new Set();
+      for (const id of [...primary, ...secondary]) {
+        if (!merged.has(id) || seen.has(id)) continue;
+        seen.add(id);
+        out.push(merged.get(id));
+      }
+      return out;
+    }
+
+    function reconcileObjects(base, local, remote) {
+      const before = isRecord(base) ? base : {};
+      const left = isRecord(local) ? local : {};
+      const right = isRecord(remote) ? remote : {};
+      const keys = new Set([...Object.keys(before), ...Object.keys(left), ...Object.keys(right)]);
+      const out = {};
+      for (const key of keys) {
+        const value = reconcileValue(
+          hasOwn(before, key) ? before[key] : undefined,
+          hasOwn(left, key) ? left[key] : undefined,
+          hasOwn(right, key) ? right[key] : undefined,
+          key,
+        );
+        if (value !== undefined) out[key] = value;
+      }
+      return out;
+    }
+
+    function reconcileValue(base, local, remote, key) {
+      if (sameValue(local, base)) return remote;
+      if (sameValue(remote, base)) return local;
+      if (sameValue(local, remote)) return local;
+      if (key === 'tags' || key === 'dependsOn' || key === 'tagOptions') {
+        return reconcileStringArray(base, local, remote);
+      }
+      if (key === 'memos' || key === 'projects' || key === 'events' || key === 'tasks') {
+        return reconcileRecordLists(base, local, remote);
+      }
+      // If one side deleted an item/field while the other edited it, keep the
+      // edited value instead of silently discarding either side's work.
+      if (local === undefined) return remote;
+      if (remote === undefined) return local;
+      if (Array.isArray(local) && Array.isArray(remote)) {
+        const hasIds = local.length > 0 || remote.length > 0 || (Array.isArray(base) && base.length > 0);
+        if (hasIds && hasRecordIds(local) && hasRecordIds(remote) && (!Array.isArray(base) || hasRecordIds(base))) {
+          return reconcileRecordLists(base, local, remote);
+        }
+        return local;
+      }
+      if (isRecord(local) && isRecord(remote)) return reconcileObjects(base, local, remote);
+      // Both sides changed the same scalar. The local edit is the one the user
+      // just made and is deliberately kept.
+      return local;
+    }
+
+    /**
+     * Three-way merge used when a local save races an agent/Host update.
+     * Different fields, tags, additions and task moves are combined per field;
+     * a genuine same-field conflict prefers the local value.
+     */
+    function reconcileStores(base, local, remote) {
+      if (sameValue(local, base)) return remote;
+      if (sameValue(remote, base)) return local;
+      if (sameValue(local, remote)) return local;
+      return reconcileObjects(base, local, remote);
+    }
+
     function useStore() {
       const [store, setStore] = useState(loadStore);
       const [saveError, setSaveError] = useState(0);
       const [syncNotice, setSyncNotice] = useState(null);
       const storeRef = useRef(store);
+      const initialLocalRef = useRef(store);
+      const firstStoreEffectRef = useRef(true);
       const revRef = useRef(0);
       const hydratedRef = useRef(false);
-      const remoteApplyRef = useRef(false);
+      const adoptedStateRef = useRef(null);
       const syncEnabledRef = useRef(true);
       const pendingRef = useRef(false);
       const savingRef = useRef(false);
       const saveTimerRef = useRef(null);
       const offlineNotifiedRef = useRef(false);
+      const baseStoreRef = useRef(null);
+      const localVersionRef = useRef(0);
 
       useEffect(() => { storeRef.current = store; }, [store]);
+      useEffect(() => () => {
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+      }, []);
 
       function notify(kind) {
         if (kind === 'offline' && offlineNotifiedRef.current) return;
@@ -2642,28 +2795,102 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
         setSyncNotice({ kind, at: Date.now() });
       }
 
-      async function postStore(value, baseRev) {
-        const response = await fetch(DATA_ROUTE, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ store: value, baseRev }),
-        });
-        const data = await response.json().catch(() => null);
-        if (response.status === 409 && data && data.code === 'conflict' && data.store) {
-          revRef.current = data.rev;
-          remoteApplyRef.current = true;
-          setStore(data.store);
-          saveStore(data.store);
-          try { window.localStorage.setItem(HOST_SYNC_KEY, '1'); } catch (err) { /* ignore */ }
-          notify('conflict');
-          return false;
-        }
-        if (!response.ok || !data || data.ok !== true) {
-          throw new Error((data && data.error) || `HTTP ${response.status}`);
-        }
-        revRef.current = data.rev;
+      function rememberSynced() {
         try { window.localStorage.setItem(HOST_SYNC_KEY, '1'); } catch (err) { /* ignore */ }
-        return true;
+      }
+
+      function forgetSynced() {
+        try { window.localStorage.removeItem(HOST_SYNC_KEY); } catch (err) { /* ignore */ }
+      }
+
+      // Persist the last confirmed Host snapshot alongside unsent local edits.
+      // If the app closes before a retry succeeds, the next load still has the
+      // common ancestor needed for a three-way merge instead of guessing.
+      function rememberPending(base) {
+        try {
+          if (base) window.localStorage.setItem(HOST_BASE_KEY, JSON.stringify(base));
+          window.localStorage.setItem(HOST_PENDING_KEY, '1');
+        } catch (err) { /* local save errors are already surfaced separately */ }
+      }
+
+      function clearPending() {
+        try {
+          window.localStorage.removeItem(HOST_PENDING_KEY);
+          window.localStorage.removeItem(HOST_BASE_KEY);
+        } catch (err) { /* ignore */ }
+      }
+
+      function adoptState(next) {
+        adoptedStateRef.current = next;
+        storeRef.current = next;
+        saveStore(next);
+        setStore(next);
+      }
+
+      function scheduleFlush(delay) {
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = setTimeout(() => {
+          saveTimerRef.current = null;
+          flush();
+        }, delay);
+      }
+
+      async function flush() {
+        if (savingRef.current || !pendingRef.current || !hydratedRef.current || !syncEnabledRef.current) return;
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        savingRef.current = true;
+        const snapshot = storeRef.current;
+        const sentVersion = localVersionRef.current;
+        let retryDelay = 350;
+        try {
+          const response = await fetch(DATA_ROUTE, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ store: snapshot, baseRev: revRef.current }),
+          });
+          const data = await response.json().catch(() => null);
+          if (response.status === 409 && data && data.code === 'conflict' && data.store) {
+            const remote = data.store;
+            const local = storeRef.current;
+            const merged = reconcileStores(baseStoreRef.current || emptyStore(), local, remote);
+            revRef.current = data.rev;
+            baseStoreRef.current = remote;
+            rememberSynced();
+            offlineNotifiedRef.current = false;
+            adoptState(merged);
+            pendingRef.current = !sameValue(merged, remote);
+            if (pendingRef.current) rememberPending(remote);
+            else clearPending();
+            notify('conflict');
+            return;
+          }
+          if (!response.ok || !data || data.ok !== true) {
+            throw new Error((data && data.error) || `HTTP ${response.status}`);
+          }
+          revRef.current = data.rev;
+          baseStoreRef.current = snapshot;
+          rememberSynced();
+          offlineNotifiedRef.current = false;
+          pendingRef.current = localVersionRef.current !== sentVersion || storeRef.current !== snapshot;
+          if (pendingRef.current) rememberPending(snapshot);
+          else clearPending();
+        } catch (err) {
+          forgetSynced();
+          pendingRef.current = true;
+          retryDelay = 5000;
+          rememberPending(baseStoreRef.current);
+          notify('offline');
+        } finally {
+          savingRef.current = false;
+          if (pendingRef.current) scheduleFlush(retryDelay);
+          else if (saveTimerRef.current) {
+            clearTimeout(saveTimerRef.current);
+            saveTimerRef.current = null;
+          }
+        }
       }
 
       useEffect(() => {
@@ -2680,27 +2907,64 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
             const hostInitialized = Number(data.rev) > 0;
             let synced = false;
             try { synced = window.localStorage.getItem(HOST_SYNC_KEY) === '1'; } catch (err) { synced = false; }
-            const localHas = local.memos.length > 0 || local.events.length > 0 || Object.keys(local.reports || {}).length > 0;
-            if (hostInitialized && !synced) {
+            let pendingBase = null;
+            try {
+              if (window.localStorage.getItem(HOST_PENDING_KEY) === '1') {
+                const parsedBase = JSON.parse(window.localStorage.getItem(HOST_BASE_KEY) || 'null');
+                if (parsedBase && typeof parsedBase === 'object') pendingBase = parsedBase;
+              }
+            } catch (err) { pendingBase = null; }
+            const localHas = local.memos.length > 0 || local.events.length > 0 || local.projects.length > 0
+              || Object.keys(local.reports || {}).length > 0;
+            if (hostInitialized && pendingBase) {
+              const merged = reconcileStores(pendingBase, local, remote);
+              baseStoreRef.current = remote;
+              adoptState(merged);
+              pendingRef.current = !sameValue(merged, remote);
+              if (pendingRef.current) rememberPending(remote);
+              else clearPending();
+              rememberSynced();
+            } else if (hostInitialized && !synced) {
               const merged = mergeStores(local, remote);
-              remoteApplyRef.current = true;
-              setStore(merged);
-              saveStore(merged);
-              await postStore(merged, data.rev);
+              baseStoreRef.current = remote;
+              adoptState(merged);
+              pendingRef.current = !sameValue(merged, remote);
+              if (pendingRef.current) rememberPending(remote);
+              else clearPending();
+              rememberSynced();
+            } else if (hostInitialized && localVersionRef.current > 0) {
+              const merged = reconcileStores(initialLocalRef.current, local, remote);
+              baseStoreRef.current = remote;
+              adoptState(merged);
+              pendingRef.current = !sameValue(merged, remote);
+              if (pendingRef.current) {
+                rememberPending(remote);
+                notify('conflict');
+              } else clearPending();
             } else if (hostInitialized) {
-              remoteApplyRef.current = true;
-              setStore(remote);
-              saveStore(remote);
+              baseStoreRef.current = remote;
+              adoptState(remote);
+              pendingRef.current = false;
+              clearPending();
             } else if (localHas) {
-              await postStore(local, data.rev);
+              baseStoreRef.current = remote;
+              pendingRef.current = true;
+              rememberPending(remote);
             } else {
-              try { window.localStorage.setItem(HOST_SYNC_KEY, '1'); } catch (err) { /* ignore */ }
+              rememberSynced();
+              clearPending();
             }
           } catch (err) {
-            syncEnabledRef.current = false;
-            notify('offline');
+            if (!cancelled) {
+              syncEnabledRef.current = false;
+              if (pendingRef.current) rememberPending(baseStoreRef.current || initialLocalRef.current);
+              notify('offline');
+            }
           } finally {
-            hydratedRef.current = true;
+            if (!cancelled) {
+              hydratedRef.current = true;
+              if (pendingRef.current) scheduleFlush(0);
+            }
           }
         })();
         return () => { cancelled = true; };
@@ -2711,41 +2975,35 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
         if (ok) setSaveError(0);
         else setSaveError((count) => count + 1);
 
-        if (!hydratedRef.current || !syncEnabledRef.current) return;
-        if (remoteApplyRef.current) { remoteApplyRef.current = false; return; }
-        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        const snapshot = store;
+        if (firstStoreEffectRef.current) {
+          firstStoreEffectRef.current = false;
+          return;
+        }
+        if (adoptedStateRef.current !== null) {
+          const wasAdopted = adoptedStateRef.current === store;
+          adoptedStateRef.current = null;
+          if (wasAdopted) return;
+        }
+        localVersionRef.current += 1;
         pendingRef.current = true;
-        saveTimerRef.current = setTimeout(async () => {
-          savingRef.current = true;
-          try {
-            await postStore(snapshot, revRef.current);
-          } catch (err) {
-            try { window.localStorage.removeItem(HOST_SYNC_KEY); } catch (err2) { /* ignore */ }
-            pendingRef.current = false;
-            notify('offline');
-          } finally {
-            savingRef.current = false;
-            pendingRef.current = false;
-          }
-        }, 350);
-        return () => {
-          if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-        };
+        if (!hydratedRef.current || !syncEnabledRef.current) return;
+        rememberPending(baseStoreRef.current);
+        scheduleFlush(350);
       }, [store]);
 
       useEffect(() => {
         const timer = setInterval(async () => {
-          if (!hydratedRef.current || !syncEnabledRef.current || savingRef.current || pendingRef.current) return;
+          if (!hydratedRef.current || !syncEnabledRef.current || savingRef.current || pendingRef.current || saveTimerRef.current) return;
+          const startVersion = localVersionRef.current;
           try {
             const response = await fetch(DATA_ROUTE, { cache: 'no-store' });
             if (!response.ok) return;
             const data = await response.json();
-            if (!data || data.ok !== true || data.rev === revRef.current) return;
+            if (!data || data.ok !== true || !(Number(data.rev) > revRef.current)) return;
+            if (pendingRef.current || savingRef.current || saveTimerRef.current || localVersionRef.current !== startVersion) return;
             revRef.current = data.rev;
-            remoteApplyRef.current = true;
-            setStore(data.store);
-            saveStore(data.store);
+            baseStoreRef.current = data.store;
+            adoptState(data.store);
           } catch (err) {
             /* keep the local cache */
           }
@@ -6689,6 +6947,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
           dayEntries,
           localSummary,
           localParseText,
+          useStore,
           sanitizeReport,
           sanitizeParseResult,
           normalizeMemo,
@@ -6697,6 +6956,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
           normalizeProject,
           normalizeProjectTask,
           projectProgress,
+          reconcileStores,
           reorderTaskList,
           dependencyConflicts,
           repairDependencyDates,
@@ -6779,5 +7039,3 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
     };
   },
 });
-
-

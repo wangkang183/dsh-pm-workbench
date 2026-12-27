@@ -1,6 +1,6 @@
 {
   "name": "dsh-common-workbench",
-  "version": "2.10.6",
+  "version": "2.11.0",
   "type": "module",
   "license": "MIT",
   "author": "kieran.wang (https://github.com/wangkang183)",
@@ -34,6 +34,9 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
+  "scripts": {
+    "test": "node test/core.mjs && node test/sync.mjs && node test/host.mjs && node test/tools.mjs && node test/smoke.mjs"
+  },
   "files": [
     "index.js",
     "client.js",
@@ -48,11 +51,19 @@
     "README.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-sidebar-right"]
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
     }
+  },
+  "devDependencies": {
+    "react": "^19.3.1",
+    "react-test-renderer": "^19.3.1"
   }
 }

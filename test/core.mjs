@@ -18,6 +18,7 @@ const {
   localParseText, localSummary, migrateLegacy, normalizeMemo, sanitizeParseResult,
   isBulkDraft, buildMemoPrompt, advanceDailyMemos, normalizeProject, normalizeProjectTask, projectProgress, reorderTaskList,
   dependencyConflicts, repairDependencyDates,
+  reconcileStores,
   ymd, addDays, startOfWeek,
 } = api;
 
@@ -278,5 +279,73 @@ assert.equal(safe.engine, 'ai');
 // --- due labels -----------------------------------------------------------
 assert.equal(api.dueSummary({ dueDate: T, dueTime: '15:00' }, now), '今天 15:00');
 assert.equal(api.dueSummary({ dueDate: '2026-11-10' }, now), '逾期 7 天');
+
+// --- conflict reconciliation: keep local edits and concurrent agent updates --
+const baseStore = {
+  v: 2,
+  memos: [
+    { id: 'm1', text: '给客户回复', note: '', tags: ['重要'], dueDate: '2026-11-18', dueTime: null, done: false, pinned: false },
+    { id: 'm2', text: '整理会议纪要', note: '', tags: [], dueDate: '2026-11-19', dueTime: null, done: false, pinned: false },
+    { id: 'm3', text: '补验收标准', note: '', tags: ['客户'], dueDate: '2026-11-20', dueTime: null, done: false, pinned: false },
+  ],
+  projects: [{
+    id: 'p1', name: '发布', tasks: [
+      { id: 't1', title: '联调', progress: 10, tags: ['开发'], dependsOn: [] },
+      { id: 't2', title: '回归', progress: 20, tags: [], dependsOn: ['t1'] },
+      { id: 't3', title: '上线', progress: 30, tags: [], dependsOn: ['t2'] },
+    ],
+  }],
+  events: [],
+  reports: {},
+  tagOptions: ['重要', '客户'],
+  ui: { tab: 'memos', filter: 'all' },
+};
+const localEdit = structuredClone(baseStore);
+localEdit.memos[0].text = '给客户回复新版报价';
+localEdit.memos[0].tags.push('本地');
+localEdit.memos.splice(1, 1); // local deletion, while remote leaves m2 untouched
+localEdit.memos = localEdit.memos.filter((memo) => memo.id !== 'm3'); // local deletion racing a remote edit
+localEdit.memos.push({ id: 'm4', text: '本地新增', tags: [], dueDate: null, done: false });
+localEdit.projects[0].tasks.find((task) => task.id === 't1').progress = 60;
+localEdit.projects[0].tasks = [
+  localEdit.projects[0].tasks[2],
+  localEdit.projects[0].tasks[0],
+  localEdit.projects[0].tasks[1],
+];
+const remoteEdit = structuredClone(baseStore);
+remoteEdit.memos[0].dueDate = '2026-11-21';
+remoteEdit.memos[0].tags.push('远端');
+remoteEdit.memos.find((memo) => memo.id === 'm3').note = '远端补充的说明';
+remoteEdit.memos[2].done = true;
+remoteEdit.memos.unshift({ id: 'm5', text: '远端新增', tags: [], dueDate: null, done: false });
+remoteEdit.projects[0].tasks.find((task) => task.id === 't2').progress = 80;
+remoteEdit.projects[0].tasks.push({ id: 't4', title: '复盘', progress: 0, dependsOn: [] });
+remoteEdit.projects[0].tasks.find((task) => task.id === 't3').dependsOn = [];
+const mergedConflict = reconcileStores(baseStore, localEdit, remoteEdit);
+const mergedMemos = Object.fromEntries(mergedConflict.memos.map((memo) => [memo.id, memo]));
+assert.equal(mergedMemos.m1.text, '给客户回复新版报价', 'local text edit survives a concurrent due-date edit');
+assert.equal(mergedMemos.m1.dueDate, '2026-11-21', 'remote due-date edit survives the conflict');
+assert.deepEqual(mergedMemos.m1.tags, ['重要', '本地', '远端'], 'different tag additions are combined');
+assert.ok(!mergedMemos.m2, 'a local deletion is kept when the remote copy did not change');
+assert.ok(mergedMemos.m3, 'remote edit is not silently lost when the local side deleted the item');
+assert.equal(mergedMemos.m3.note, '远端补充的说明');
+assert.ok(mergedMemos.m4 && mergedMemos.m5, 'new memos from both sides are preserved');
+const mergedProject = mergedConflict.projects[0];
+assert.deepEqual(mergedProject.tasks.map((task) => task.id), ['t3', 't1', 't2', 't4'], 'local reorder and remote addition both survive');
+assert.equal(mergedProject.tasks.find((task) => task.id === 't1').progress, 60);
+assert.equal(mergedProject.tasks.find((task) => task.id === 't2').progress, 80);
+assert.deepEqual(mergedProject.tasks.find((task) => task.id === 't3').dependsOn, [], 'remote dependency edit survives');
+
+const sameFieldLocal = structuredClone(baseStore);
+sameFieldLocal.memos[0].text = '本地定稿';
+const sameFieldRemote = structuredClone(baseStore);
+sameFieldRemote.memos[0].text = '远端旧稿';
+assert.equal(
+  reconcileStores(baseStore, sameFieldLocal, sameFieldRemote).memos.find((memo) => memo.id === 'm1').text,
+  '本地定稿',
+  'a true same-field conflict prefers the unsaved local edit',
+);
+assert.equal(reconcileStores(baseStore, baseStore, remoteEdit), remoteEdit, 'clean local state adopts remote by reference');
+assert.equal(reconcileStores(baseStore, localEdit, baseStore), localEdit, 'clean remote state keeps local by reference');
 
 console.log('core tests: ok');
