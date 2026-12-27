@@ -140,6 +140,7 @@ window.__ModuleLoader__.load({
       project_desc: '描述（可选）',
       project_owner: '负责人',
       project_role: '岗位（可选）',
+      project_desc_label: '项目描述',
       project_start: '开始日期',
       project_due: '截止日期',
       project_tasks: '{n} 个任务',
@@ -489,6 +490,7 @@ window.__ModuleLoader__.load({
       project_desc: 'Description (optional)',
       project_owner: 'Owner',
       project_role: 'Role (optional)',
+      project_desc_label: 'Description',
       project_start: 'Start date',
       project_due: 'Due date',
       project_tasks: '{n} tasks',
@@ -946,6 +948,13 @@ window.__ModuleLoader__.load({
 .pmw-project-title{display:flex;align-items:center;gap:8px}
 .pmw-project-title h3{flex:1 1 auto;min-width:0;margin:0;font-size:14px;line-height:1.35;font-weight:800;color:var(--pmw-ink);word-break:break-word}
 .pmw-project-progress-label{font-size:11px;font-weight:800;color:var(--pmw-primary);white-space:nowrap}
+.pmw-project-desc-block{margin-top:6px}
+.pmw-project-desc-toggle{display:flex;align-items:center;gap:4px;width:100%;padding:4px 6px;border:0;border-radius:7px;
+  background:var(--pmw-surface-2);color:var(--pmw-muted);font-family:inherit;font-size:9.5px;font-weight:700;
+  text-align:left;cursor:pointer;transition:background .16s,color .16s}
+.pmw-project-desc-toggle:hover{background:var(--pmw-primary-faint);color:var(--pmw-primary)}
+.pmw-project-desc-toggle>span{flex:1 1 auto}
+.pmw-project-desc-toggle small{flex:0 0 auto;font-size:8.5px;font-weight:700}
 .pmw-project-done{flex:0 0 auto;font-size:9px;font-weight:800;color:var(--pmw-teal);background:var(--pmw-surface-2);
   border:1px solid var(--pmw-line);border-radius:999px;padding:1px 6px;white-space:nowrap}
 .pmw-project-collapse{flex:0 0 auto;display:flex;align-items:center;justify-content:center;width:22px;height:22px;padding:0;
@@ -4073,11 +4082,17 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
         ? knowledgeFolders.filter((folder) => (folder.projectIds || []).includes(selected.id))
         : [];
       const [expandedCompleted, setExpandedCompleted] = useState({});
+      const [descriptionOpen, setDescriptionOpen] = useState({});
       const completed = progress >= 100;
       const collapsed = !!selected && completed && !expandedCompleted[selected.id];
+      const descriptionExpanded = !!selected && descriptionOpen[selected.id] !== false;
       const toggleCollapsed = () => {
         if (!selected || !completed) return;
         setExpandedCompleted((current) => ({ ...current, [selected.id]: collapsed }));
+      };
+      const toggleDescription = () => {
+        if (!selected) return;
+        setDescriptionOpen((current) => ({ ...current, [selected.id]: current[selected.id] === false }));
       };
       return h('div', { className: 'pmw-projects' },
         projects.length
@@ -4113,7 +4128,26 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
                 }, h(Icon, { name: collapsed ? 'right' : 'down', size: 13 }))
                 : null,
             ),
-            selected.description && !collapsed ? h('p', { className: 'pmw-project-desc' }, selected.description) : null,
+            selected.description && !collapsed
+              ? h('div', { className: 'pmw-project-desc-block' },
+                h('button', {
+                  type: 'button',
+                  className: 'pmw-project-desc-toggle',
+                  'aria-expanded': descriptionExpanded,
+                  onClick: toggleDescription,
+                },
+                h(Icon, { name: descriptionExpanded ? 'down' : 'right', size: 11 }),
+                h('span', null, t('project_desc_label')),
+                h('small', null, descriptionExpanded ? t('project_collapse') : t('project_expand')),
+                ),
+                descriptionExpanded
+                  ? h('p', {
+                    className: 'pmw-project-desc',
+                    id: `pmw-project-desc-${selected.id}`,
+                  }, selected.description)
+                  : null,
+              )
+              : null,
             h('div', { className: 'pmw-project-meta' },
               h('span', null, h(Icon, { name: 'user', size: 10 }), `${selected.owner || t('task_self')}${selected.role ? ' · ' + selected.role : ''}`),
               selected.startDate || selected.dueDate
