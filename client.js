@@ -214,6 +214,9 @@ window.__ModuleLoader__.load({
       task_save: '保存任务',
       project_created: '项目已创建',
       task_saved: '任务已保存',
+      task_complete: '标记任务完成',
+      task_reopen: '恢复任务为未完成',
+      task_open_hint: '打开任务编辑',
       project_memo: '新建项目',
       project_convert: '转为项目',
       project_open: '打开项目',
@@ -560,6 +563,9 @@ window.__ModuleLoader__.load({
       task_save: 'Save task',
       project_created: 'Project created',
       task_saved: 'Task saved',
+      task_complete: 'Mark task complete',
+      task_reopen: 'Reopen task',
+      task_open_hint: 'Edit task',
       project_memo: 'New project',
       project_convert: 'Convert to project',
       project_open: 'Open project',
@@ -1045,6 +1051,22 @@ window.__ModuleLoader__.load({
   border-radius:999px;background:transparent;color:var(--pmw-primary);font-size:10px;font-weight:700;cursor:pointer;font-family:inherit}
 .pmw-project-cta:hover{background:var(--pmw-primary-faint);border-style:solid}
 .pmw-memo.is-project{border-left:3px solid var(--pmw-primary);background:linear-gradient(90deg,var(--pmw-primary-faint),var(--pmw-surface) 34%)}
+.pmw-task-memo{padding-right:12px;cursor:pointer}
+.pmw-task-open{display:flex;flex-direction:column;align-items:stretch;min-width:0;padding:0;border:0;background:transparent;
+  color:inherit;font:inherit;text-align:left;cursor:pointer}
+.pmw-task-open:focus-visible{outline:2px solid var(--pmw-primary);outline-offset:2px;border-radius:8px}
+.pmw-task-text{display:block;font-size:13px;line-height:1.6;font-weight:600;min-height:21px;white-space:pre-wrap;word-break:break-word}
+.pmw-task-memo.is-done .pmw-task-text{text-decoration:line-through;text-decoration-thickness:1.5px;color:var(--pmw-muted)}
+.pmw-task-project,.pmw-task-assignee{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 7px;border-radius:7px;
+  min-width:0;max-width:100%;font-size:10px;white-space:nowrap;overflow:hidden}
+.pmw-task-project{background:var(--pmw-primary-soft);color:var(--pmw-primary);font-weight:700}
+.pmw-task-assignee{background:var(--pmw-surface-2);color:var(--pmw-muted);font-weight:600}
+.pmw-task-project>span,.pmw-task-assignee>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.pmw-task-project svg,.pmw-task-assignee svg{flex:0 0 auto}
+.pmw-task-progress{display:flex;align-items:center;gap:7px;margin-top:7px}
+.pmw-task-progress>span{flex:0 0 auto;min-width:28px;font-size:9.5px;font-weight:800;color:var(--pmw-primary)}
+.pmw-task-progress .pmw-project-bar{display:block;flex:1 1 auto;height:4px;margin-top:0}
+.pmw-task-memo.is-done .pmw-task-progress>span{color:var(--pmw-muted)}
 .pmw-dependency-list{display:flex;flex-wrap:wrap;gap:5px;max-height:130px;overflow:auto;margin-top:4px}
 .pmw-progress-row{display:flex;align-items:center;gap:8px;margin-top:6px}
 .pmw-progress-row input[type="range"]{flex:1 1 auto;accent-color:var(--pmw-primary)}
@@ -2162,6 +2184,35 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
       if (filter === 'important') return memos.filter((memo) => !memo.done && hasTag(memo, '重要'));
       if (filter === 'today') return memos.filter((memo) => !memo.done && memo.dueDate === today);
       return memos.slice();
+    }
+
+    function projectTaskEntries(projects) {
+      const entries = [];
+      for (const project of safeArray(projects)) {
+        for (const task of safeArray(project && project.tasks)) {
+          const progress = Math.max(0, Math.min(100, Math.round(Number(task.progress) || 0)));
+          const done = progress >= 100;
+          entries.push({
+            ...task,
+            id: `task:${project.id}:${task.id}`,
+            kind: 'task',
+            taskId: task.id,
+            projectId: project.id,
+            projectName: project.name || '',
+            task,
+            text: task.title || '',
+            tags: [],
+            pinned: false,
+            done,
+            doneAt: done ? (task.updatedAt || task.createdAt || null) : null,
+            dueDate: task.dueDate || null,
+            dueTime: null,
+            progress,
+            createdAt: task.createdAt || project.createdAt || null,
+          });
+        }
+      }
+      return entries;
     }
 
     function dayEntries(memos, events, dateText, projects) {
@@ -4884,6 +4935,56 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
     }
     /* -------------------------------------------------------------- memos view */
 
+    function ProjectTaskCard(props) {
+      const entry = props.entry;
+      const done = entry.done;
+      const tone = done ? 'default' : dueTone(entry, props.now);
+      const due = entry.dueDate ? dueSummary(entry, props.now) : '';
+      const assignee = `${entry.owner || t('task_self')}${entry.role ? ' · ' + entry.role : ''}`;
+      return h('div', {
+        className: 'pmw-memo pmw-task-memo' + (done ? ' is-done' : ''),
+        'data-task-id': entry.taskId,
+      },
+      h('button', {
+        type: 'button',
+        className: 'pmw-check' + (done ? ' is-on' : ''),
+        title: done ? t('task_reopen') : t('task_complete'),
+        'aria-label': done ? t('task_reopen') : t('task_complete'),
+        'aria-pressed': done,
+        onClick: (event) => { event.stopPropagation(); props.onToggle(entry); },
+      }, done ? h(Icon, { name: 'check', size: 12, weight: 2.4 }) : null),
+      h('button', {
+        type: 'button',
+        className: 'pmw-task-open',
+        title: t('task_open_hint'),
+        'aria-label': `${t('task_open_hint')}: ${entry.text}`,
+        onClick: () => props.onOpen(entry.projectId, entry.taskId),
+      },
+      h('span', { className: 'pmw-task-text' }, entry.text),
+      h('span', { className: 'pmw-memo-meta' },
+        h('span', { className: 'pmw-task-project', title: entry.projectName },
+          h(Icon, { name: 'project', size: 10 }),
+          h('span', null, entry.projectName),
+        ),
+        h('span', { className: 'pmw-task-assignee', title: t('project_owner') },
+          h(Icon, { name: 'user', size: 10 }),
+          h('span', null, assignee),
+        ),
+        due
+          ? h('span', {
+            className: 'pmw-due' + (tone === 'danger' ? ' is-danger' : tone === 'primary' ? ' is-today' : ''),
+            title: t('due_label'),
+          }, h(Icon, { name: 'clock', size: 11 }), due)
+          : null,
+      ),
+      h('span', { className: 'pmw-task-progress', 'aria-label': `${t('task_progress')} ${entry.progress}%` },
+        h('span', null, `${entry.progress}%`),
+        h('span', { className: 'pmw-project-bar' }, h('i', { style: { width: `${entry.progress}%` } })),
+      ),
+      ),
+      );
+    }
+
     function MemosView(props) {
       const now = props.now;
       const [showDone, setShowDone] = useState(false);
@@ -4891,6 +4992,10 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
       const filtered = filterMemos(props.memos, props.filter, now);
       const groups = groupMemos(filtered, now);
       const total = props.memos.length;
+      const projectTasks = useMemo(() => projectTaskEntries(props.projects), [props.projects]);
+      const tasks = useMemo(() => filterMemos(projectTasks, props.filter, now), [projectTasks, props.filter, now]);
+      const taskGroups = useMemo(() => groupMemos(tasks, now), [tasks, now]);
+      const totalTasks = projectTasks.length;
 
       useEffect(() => {
         if (!props.highlightId) return;
@@ -4910,7 +5015,8 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
         ['later', t('g_later')],
         ['someday', t('g_someday')],
       ];
-      const visibleCount = sections.reduce((sum, [key]) => sum + groups[key].length, 0) + groups.done.length;
+      const visibleCount = sections.reduce((sum, [key]) => sum + groups[key].length + taskGroups[key].length, 0)
+        + groups.done.length + taskGroups.done.length;
 
       return h('div', null,
         h('div', { className: 'pmw-filterbar', role: 'group', 'aria-label': t('menu_filter') },
@@ -4923,7 +5029,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
             }, label)),
         ),
 
-        total === 0
+        total === 0 && totalTasks === 0
           ? h('div', { className: 'pmw-empty' },
             h(EmptyArt, { kind: 'memo' }),
             h('h4', null, t('empty_memo_title')),
@@ -4933,11 +5039,12 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
 
         sections.map(([key, label]) => {
           const items = groups[key];
-          if (!items.length) return null;
+          const taskItems = taskGroups[key];
+          if (!items.length && !taskItems.length) return null;
           return h('section', { key },
             h('div', { className: 'pmw-section' },
               h('span', null, label),
-              h('span', { className: 'pmw-section-count' }, String(items.length)),
+              h('span', { className: 'pmw-section-count' }, String(items.length + taskItems.length)),
             ),
             items.map((memo) => h(MemoItem, {
               key: memo.id,
@@ -4959,10 +5066,17 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
               onDrawerToggle: (id) => setDrawerId((current) => (current === id ? null : id)),
               onDrawerClose: () => setDrawerId(null),
             })),
+            taskItems.map((entry) => h(ProjectTaskCard, {
+              key: entry.id,
+              entry,
+              now,
+              onOpen: props.onOpenTask,
+              onToggle: props.onToggleTask,
+            })),
           );
         }),
 
-        groups.done.length
+        groups.done.length || taskGroups.done.length
           ? h('section', { key: 'done' },
             h('div', {
               className: 'pmw-section',
@@ -4979,7 +5093,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
               },
             },
             h('span', null, t('g_done')),
-            h('span', { className: 'pmw-section-count' }, String(groups.done.length)),
+            h('span', { className: 'pmw-section-count' }, String(groups.done.length + taskGroups.done.length)),
             h('span', { style: { marginLeft: 2, display: 'inline-flex', color: 'var(--pmw-muted)' } },
               h(Icon, { name: showDone ? 'left' : 'right', size: 11, style: { transform: showDone ? 'rotate(-90deg)' : 'rotate(90deg)' } })),
             ),
@@ -5005,10 +5119,19 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
                 onDrawerClose: () => setDrawerId(null),
               }))
               : null,
+            showDone
+              ? taskGroups.done.map((entry) => h(ProjectTaskCard, {
+                key: entry.id,
+                entry,
+                now,
+                onOpen: props.onOpenTask,
+                onToggle: props.onToggleTask,
+              }))
+              : null,
           )
           : null,
 
-        total > 0 && visibleCount === 0
+        (total > 0 || totalTasks > 0) && visibleCount === 0
           ? h('div', { className: 'pmw-empty' },
             h(EmptyArt, { kind: 'memo' }),
             h('h4', null, t('filter_empty')),
@@ -6402,11 +6525,11 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
         setSelectedProjectId(projectId);
       }
 
-      function openProjectTask(projectId, taskId) {
+      function openProjectTask(projectId, taskId, goToProject = true) {
         const project = (store.projects || []).find((entry) => entry.id === projectId);
         const task = project && (project.tasks || []).find((entry) => entry.id === taskId);
         if (!project || !task) return;
-        switchTab('projects');
+        if (goToProject) switchTab('projects');
         setSelectedProjectId(project.id);
         setTaskSheet({ projectId: project.id, project, task });
       }
@@ -6703,6 +6826,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
             ? h(MemosView, {
               now,
               memos: store.memos,
+              projects: store.projects,
               filter,
               editingId,
               highlightId,
@@ -6717,6 +6841,8 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
               onPin: pinMemo,
               onCreateProject: openProjectFromMemo,
               onOpenProject: openProject,
+              onOpenTask: (projectId, taskId) => openProjectTask(projectId, taskId, false),
+              onToggleTask: toggleProjectTask,
             })
             : tab === 'calendar'
               ? h(CalendarView, {
@@ -6942,6 +7068,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
           groupOverdue,
           advanceDailyMemos,
           filterMemos,
+          projectTaskEntries,
           weekStats,
           weekRange,
           dayEntries,
@@ -6967,7 +7094,7 @@ body[data-ds-dark-theme] .pmw-toast{background:#161122}
           endOfWeek,
           parseYmd,
           dueSummary,
-          components: { Workbench, Composer, MemoItem, MemosView, CalendarView, WeeklyView, AISheet, ProjectsView, ProjectSheet, TaskSheet, InboxView, InboxSetup, MailTodoSheet, FeedsPanel, KnowledgeSheet, ManualSheet },
+          components: { Workbench, Composer, MemoItem, ProjectTaskCard, MemosView, CalendarView, WeeklyView, AISheet, ProjectsView, ProjectSheet, TaskSheet, InboxView, InboxSetup, MailTodoSheet, FeedsPanel, KnowledgeSheet, ManualSheet },
         });
       } catch (err) {
         /* the test seam must never break the plugin */
