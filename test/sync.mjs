@@ -178,7 +178,7 @@ async function reset(store, synced = true) {
   await act(async () => {
     view.setStore((current) => ({ ...current, memos: current.memos.map((entry) => entry.id === 'm1' ? { ...entry, note: '第二次修改' } : entry) }));
   });
-  await settle(2100);
+  await settle(3000); // first slow save, then the debounced follow-up save
   assert.equal(maxInFlightPosts, 1, 'the hook serializes POSTs instead of racing the same baseRev');
   assert.ok(postCount >= 2);
   const saved = server.store.memos.find((entry) => entry.id === 'm1');

@@ -8,7 +8,7 @@ const code = fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 vm.runInThisContext(code, { filename: 'client.js' });
 
 assert.ok(captured, 'module not registered');
-assert.equal(captured.id, '@local/pm-workbench');
+assert.equal(captured.id, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).name);
 
 const React = {
   createElement: (...args) => ({ t: args[0], p: args[1], c: args[2] }),

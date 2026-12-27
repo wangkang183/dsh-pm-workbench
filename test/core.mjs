@@ -10,6 +10,7 @@ globalThis.window = {
 };
 vm.runInThisContext(fs.readFileSync(new URL('../client.js', import.meta.url), 'utf8'), { filename: 'client.js' });
 assert.ok(mod && typeof mod.factory === 'function', 'module not registered');
+assert.equal(mod.id, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).name, 'client module id matches package name');
 mod.factory(() => ({ createElement: () => null }));
 assert.ok(api, 'hook not called');
 
